@@ -301,6 +301,56 @@ void pcmConversation() {
   check(complete && !valid && service.stopped(), "timeout finishes pending callback and shutdown");
 }
 
+void levelConversation() {
+  Mcu device;
+  DeviceState state;
+  McuOptions options;
+  options.path = device.slave;
+  McuService service(state, options);
+  int64_t now = 1000;
+  service.start(now); device.take();
+  device.send(frame(0x11, {'V','1','.','0','.','1','7'})); serve(service, now);
+  check(!service.levelAvailable(), "no level reading before the identity probe is over");
+  // Vendor firmware never answers the identity query; everything else gets its reply.
+  const auto settle = [&] {
+    for (;;) {
+      const auto query = device.take(20);
+      if (isQuery(query, 0x02)) device.send(frame(0x02, {1}));
+      else if (isQuery(query, 0x03)) device.send(frame(0x03, {75, 12, 41}));
+      else return;
+      serve(service, now);
+    }
+  };
+  for (int i = 0; i < 24; ++i) {
+    settle();
+    now += 500;
+    service.onTime(now);
+  }
+  settle();
+  check(service.levelAvailable() && !service.pcmAvailable(), "vendor firmware offers the level only");
+  bool complete = false, valid = false;
+  std::vector<int16_t> samples;
+  const auto done = [&](const mcu::PcmCapture& pcm) {
+    complete = true; valid = pcm.succeeded(); samples = pcm.samples();
+  };
+  check(service.requestPcm(44, done, now), "level stands in for PCM");
+  check(isQuery(device.take(), 0x01), "level is queried with command 01");
+  check(!service.requestPcm(44, done, now), "one level query at a time");
+  device.send(frame(0x01, {0x04, 0x00})); serve(service, now);
+  check(complete && valid && samples.size() == 1056, "level becomes one full window");
+  double power = 0;
+  for (const int16_t v : samples) power += static_cast<double>(v) * v;
+  power /= 1056;
+  check(power > 900.0 * 900.0 && power < 1150.0 * 1150.0, "window is as loud as the level of 1024");
+  complete = false;
+  now += 100;
+  check(service.requestPcm(44, done, now), "next level accepted");
+  device.take();
+  now += options.replyTimeoutMs;
+  service.onTime(now);
+  check(complete && !valid, "a missing level reply fails the request");
+}
+
 }
 
 int main() {
@@ -309,5 +359,6 @@ int main() {
   conversation();
   missingUart();
   pcmConversation();
+  levelConversation();
   return tc002d_test::finish("tc002d mcu");
 }

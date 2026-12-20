@@ -22,6 +22,10 @@ class PcmCapture {
   void corrupt();
   void tick(int64_t nowMs);
   void abort(const char* reason);
+  // A finished capture that stands in for PCM the vendor firmware cannot deliver: noise whose
+  // RMS is the reported level, so analysis sees the loudness but no real spectrum.
+  static PcmCapture fromLevel(unsigned halves, unsigned level, uint32_t& seed);
+  static PcmCapture failed(const char* reason);
   bool active() const { return active_; }
   bool succeeded() const { return ended_ && error_.empty(); }
   int64_t deadline() const { return active_ ? deadline_ : -1; }

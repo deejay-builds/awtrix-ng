@@ -16,7 +16,8 @@ uint16_t checksum(const uint8_t* bytes, std::size_t length) {
 }
 
 bool encodeQuery(uint8_t command, uint8_t (&out)[kQueryBytes]) {
-  if (command != kUsb && command != kBattery && command != kVersion && command != kIdentity) return false;
+  if (command != kMicrophone && command != kUsb && command != kBattery && command != kVersion &&
+      command != kIdentity) return false;
   out[0] = 0xff;
   out[1] = 0x55;
   out[2] = command;

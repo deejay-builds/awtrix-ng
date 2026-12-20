@@ -63,6 +63,8 @@ class McuService : public Service {
   bool busy() const { return firmwareBusy() || pcm_.active() || stream_.active() || pendingStream_; }
   void allowFirmwareUpdate(std::function<bool()> gate) { updateAllowed_ = std::move(gate); }
   bool pcmAvailable() const;
+  // Vendor firmware V1.0.17 has no PCM, but answers command 01 with the microphone's loudness.
+  bool levelAvailable() const;
   // The callback runs on the service loop, after a validated end or a bounded failure.
   using PcmCallback = std::function<void(const mcu::PcmCapture&)>;
   bool requestPcm(unsigned halves, PcmCallback done, int64_t nowMs);
@@ -83,6 +85,8 @@ class McuService : public Service {
   void resetIdentity(int64_t nowMs);
   void flushPcm(int64_t nowMs);
   void finishPcm(int64_t nowMs);
+  bool requestLevel(unsigned halves, PcmCallback done, int64_t nowMs);
+  void finishLevel(const mcu::PcmCapture& capture);
   void finishStream(int64_t nowMs);
   void cancelPendingStream(const char* reason, int64_t nowMs);
   bool writeFrame(const uint8_t* bytes, std::size_t length, uint8_t command, int64_t nowMs);
@@ -100,6 +104,9 @@ class McuService : public Service {
   int64_t pendingStreamAt_ = -1;
   mcu::Stream::Consumer pendingStreamConsumer_;
   PcmCallback pcmDone_;
+  PcmCallback levelDone_;
+  unsigned levelHalves_ = 0;
+  uint32_t levelSeed_ = 0;
   uint8_t pcmTx_[mcu::kPcmRequestBytes]{};
   std::size_t pcmSent_ = mcu::kPcmRequestBytes;
   uint64_t pcmCaptures_ = 0, pcmFailures_ = 0;

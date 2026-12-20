@@ -127,6 +127,7 @@ void McuService::closeUart(int64_t nowMs, const char* reason) {
   finishPcm(nowMs);
   outstanding_ = 0;
   outstandingDeadline_ = -1;
+  finishLevel(mcu::PcmCapture::failed(reason));
   if (stopping_) {
     Log::line("mcu", "closed %s", options_.path.c_str());
     return;
@@ -257,7 +258,13 @@ void McuService::handle(const mcu::Frame& frame, int64_t nowMs) {
       ++acks_;
       return;
     case mcu::kMicrophone:
-      return; // Ignore legacy level reports left enabled by an earlier owner.
+      // Ignore legacy level reports left enabled by an earlier owner.
+      if (outstanding_ != mcu::kMicrophone || frame.length != 2) return;
+      outstanding_ = 0;
+      outstandingDeadline_ = -1;
+      finishLevel(mcu::PcmCapture::fromLevel(
+          levelHalves_, static_cast<unsigned>(frame.payload[0] << 8 | frame.payload[1]), levelSeed_));
+      return;
     default:
       if (++unknown_ <= 3) Log::line("mcu", "ignored frame 0x%02x length %u", frame.command, frame.length);
       return;
@@ -291,8 +298,10 @@ void McuService::pump(int64_t nowMs) {
   if (verificationExpired(nowMs)) return;
   if (outstanding_ && nowMs >= outstandingDeadline_) {
     ++timeouts_;
+    const bool level = outstanding_ == mcu::kMicrophone;
     outstanding_ = 0;
     outstandingDeadline_ = -1;
+    if (level) finishLevel(mcu::PcmCapture::failed("microphone level timed out"));
   }
   if (outstanding_) return;
   if (pendingStream_) {
@@ -354,6 +363,34 @@ bool McuService::pcmAvailable() const {
       identity_.abi == 1 && identity_.family == 123 && (identity_.features & 1);
 }
 
+bool McuService::levelAvailable() const {
+  return uart_.valid() && !stopping_ && !upgradeHalted_ && !identitySeen_ && !identityMalformed_ &&
+      identityAt_ < 0 && versionAt_ < 0 && version_ == "V1.0.17";
+}
+
+bool McuService::requestLevel(unsigned halves, PcmCallback done, int64_t nowMs) {
+  if (!levelAvailable() || busy() || outstanding_ || !done || !halves || halves > mcu::PcmCapture::kMaxHalves)
+    return false;
+  uint8_t query[mcu::kQueryBytes];
+  if (!mcu::encodeQuery(mcu::kMicrophone, query) ||
+      !writeFrame(query, sizeof query, mcu::kMicrophone, nowMs)) return false;
+  ++queries_;
+  levelHalves_ = halves;
+  levelDone_ = std::move(done);
+  outstanding_ = mcu::kMicrophone;
+  outstandingDeadline_ = nowMs + options_.replyTimeoutMs;
+  return true;
+}
+
+void McuService::finishLevel(const mcu::PcmCapture& capture) {
+  if (!levelDone_) return;
+  if (capture.succeeded()) ++pcmCaptures_;
+  else { ++pcmFailures_; pcmError_ = capture.error(); }
+  auto done = std::move(levelDone_);
+  levelDone_ = nullptr;
+  done(capture);
+}
+
 bool McuService::streamAvailable() const {
   return pcmAvailable() && identity_.version >= 13 && (identity_.features & 8);
 }
@@ -402,7 +439,8 @@ void McuService::finishStream(int64_t nowMs) {
 }
 
 bool McuService::requestPcm(unsigned halves, PcmCallback done, int64_t nowMs) {
-  if (!pcmAvailable() || busy() || outstanding_ || !done || !pcm_.start(halves, nowMs)) return false;
+  if (!pcmAvailable()) return requestLevel(halves, std::move(done), nowMs);
+  if (busy() || outstanding_ || !done || !pcm_.start(halves, nowMs)) return false;
   pcmDone_ = std::move(done);
   pcmError_.clear();
   mcu::encodePcmRequest(static_cast<uint16_t>(halves), pcmTx_);
@@ -621,7 +659,7 @@ void McuService::appendStatus(api::JsonWriter& json, int64_t nowMs) const {
       .member("termiosAdjusted", termiosAdjusted_)
       .member("observedCflag", static_cast<unsigned>(observedCflag_))
       .member("version", version_);
-  json.key("pcm").beginObject().member("available", pcmAvailable()).member("active", pcm_.active())
+  json.key("pcm").beginObject().member("available", pcmAvailable()).member("levelOnly", levelAvailable()).member("active", pcm_.active())
       .member("captures", static_cast<unsigned long long>(pcmCaptures_))
       .member("failures", static_cast<unsigned long long>(pcmFailures_)).member("error", pcmError_).endObject();
   json.key("microphoneStream").beginObject().member("available", streamAvailable()).member("active", stream_.active())

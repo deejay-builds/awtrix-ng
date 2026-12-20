@@ -1,5 +1,6 @@
 #include "platform/tc002/daemon/McuPcm.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace awtrix::tc002d::mcu {
@@ -34,6 +35,30 @@ void PcmCapture::abort(const char* reason) {
   if (!active_) return;
   fail(reason);
   active_ = false;
+}
+
+PcmCapture PcmCapture::failed(const char* reason) {
+  PcmCapture capture;
+  capture.error_ = reason;
+  return capture;
+}
+
+PcmCapture PcmCapture::fromLevel(unsigned halves, unsigned level, uint32_t& seed) {
+  PcmCapture capture;
+  capture.requested_ = capture.halves_ = halves;
+  capture.ended_ = true;
+  capture.samples_.reserve(static_cast<std::size_t>(halves) * kSamplesPerHalf);
+  // Uniform noise of peak P has an RMS of P / sqrt(3).
+  const int64_t peak = std::min<int64_t>(static_cast<int64_t>(level) * 1732 / 1000, 32767);
+  if (!seed) seed = 0x2545f491u;
+  for (std::size_t i = 0; i < static_cast<std::size_t>(halves) * kSamplesPerHalf; ++i) {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    const int64_t unit = static_cast<int64_t>(seed >> 16) - 32768;
+    capture.samples_.push_back(static_cast<int16_t>(unit * peak / 32768));
+  }
+  return capture;
 }
 
 void PcmCapture::tick(int64_t nowMs) {
